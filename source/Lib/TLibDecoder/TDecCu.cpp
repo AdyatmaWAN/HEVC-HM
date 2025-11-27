@@ -35,9 +35,98 @@
     \brief    CU decoder class
 */
 
+
+
 #include "TDecCu.h"
 #include "TLibCommon/TComTU.h"
 #include "TLibCommon/TComPrediction.h"
+
+#include <iostream>
+#include <fstream>
+
+// ============================================================================
+//  CU feature logger (CSV, Python-friendly)
+//  - One CSV line per CU
+//  - Columns: POC, CTU, PartIdx, Depth, Width, Height, X, Y,
+//             PredMode, IsSkip, PartSize, MVL0x, MVL0y, MVL1x, MVL1y
+// ============================================================================
+
+static std::ofstream& getCuLog()
+{
+  // NOTE: this opens in append mode; each decoder run appends to this file
+  static std::ofstream ofs("cu_features.csv", std::ios::out | std::ios::app);
+  static bool headerWritten = false;
+
+  if (ofs.is_open() && !headerWritten)
+  {
+    ofs << "POC,CTU,PartIdx,Depth,Width,Height,X,Y,"
+           "PredMode,IsSkip,PartSize,"
+           "MVL0x,MVL0y,MVL1x,MVL1y\n";
+    headerWritten = true;
+  }
+  return ofs;
+}
+
+static void logCUInfo(TComDataCU* pcCU, UInt uiAbsPartIdx)
+{
+  std::ofstream& g_cuLog = getCuLog();
+  if (!g_cuLog.is_open()) return;
+
+  // Basic CU info
+  Int  poc    = pcCU->getSlice()->getPOC();
+  UInt cuAddr = pcCU->getCtuRsAddr();
+  UInt depth  = pcCU->getDepth(uiAbsPartIdx);
+  UInt width  = pcCU->getWidth(uiAbsPartIdx);
+  UInt height = pcCU->getHeight(uiAbsPartIdx);
+
+  UInt x = pcCU->getCUPelX() + g_auiRasterToPelX[g_auiZscanToRaster[uiAbsPartIdx]];
+  UInt y = pcCU->getCUPelY() + g_auiRasterToPelY[g_auiZscanToRaster[uiAbsPartIdx]];
+
+  // Modes
+  PredMode mode     = pcCU->getPredictionMode(uiAbsPartIdx);
+  Bool     isSkip   = pcCU->isSkipped(uiAbsPartIdx);
+  PartSize partSize = pcCU->getPartitionSize(uiAbsPartIdx);
+
+  // Motion vectors (top-left sample of this CU for each list)
+  Int mvL0x = 0, mvL0y = 0, mvL1x = 0, mvL1y = 0;
+
+  if (!pcCU->isIntra(uiAbsPartIdx))
+  {
+    const TComCUMvField* mvFieldL0 = pcCU->getCUMvField(REF_PIC_LIST_0);
+    const TComCUMvField* mvFieldL1 = pcCU->getCUMvField(REF_PIC_LIST_1);
+
+    if (mvFieldL0)
+    {
+      const TComMv& mv0 = mvFieldL0->getMv(uiAbsPartIdx);
+      mvL0x = mv0.getHor();
+      mvL0y = mv0.getVer();
+    }
+    if (mvFieldL1)
+    {
+      const TComMv& mv1 = mvFieldL1->getMv(uiAbsPartIdx);
+      mvL1x = mv1.getHor();
+      mvL1y = mv1.getVer();
+    }
+  }
+
+  // CSV row
+  g_cuLog << poc           << ','
+          << cuAddr        << ','
+          << uiAbsPartIdx  << ','
+          << depth         << ','
+          << width         << ','
+          << height        << ','
+          << x             << ','
+          << y             << ','
+          << (Int)mode     << ','
+          << (isSkip ? 1 : 0) << ','
+          << (Int)partSize << ','
+          << mvL0x         << ','
+          << mvL0y         << ','
+          << mvL1x         << ','
+          << mvL1y         << '\n';
+}
+
 
 //! \ingroup TLibDecoder
 //! \{
@@ -252,6 +341,8 @@ Void TDecCu::xDecodeCU( TComDataCU*const pcCU, const UInt uiAbsPartIdx, const UI
     return;
   }
 
+//  logCUInfo(pcCU, uiAbsPartIdx);
+
   if( uiDepth <= pps.getMaxCuDQPDepth() && pps.getUseDQP())
   {
     setdQPFlag(true);
@@ -343,6 +434,7 @@ Void TDecCu::xDecodeCU( TComDataCU*const pcCU, const UInt uiAbsPartIdx, const UI
 
 Void TDecCu::xFinishDecodeCU( TComDataCU* pcCU, UInt uiAbsPartIdx, UInt uiDepth, Bool &isLastCtuOfSliceSegment)
 {
+  logCUInfo(pcCU, uiAbsPartIdx);
   if(  pcCU->getSlice()->getPPS()->getUseDQP())
   {
     pcCU->setQPSubParts( getdQPFlag()?pcCU->getRefQP(uiAbsPartIdx):pcCU->getCodedQP(), uiAbsPartIdx, uiDepth ); // set QP
